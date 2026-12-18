@@ -147,10 +147,10 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--data", default="clip_dataset")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--max-images", type=int, default=30000,
+    p.add_argument("--max-images", type=int, default=20000,
                    help="how many images of the dataset to use (keeps RAM/CPU time reasonable)")
     p.add_argument("--n-test", type=int, default=2000, help="held-out images with familiar combinations")
-    p.add_argument("--epochs", type=int, default=10)
+    p.add_argument("--epochs", type=int, default=8)
     p.add_argument("--batch", type=int, default=128)
     p.add_argument("--lr", type=float, default=5e-4)
     p.add_argument("--embed-dim", type=int, default=64)
