@@ -1,0 +1,20 @@
+2026-12-19 19:54:59,467  Device: cpu  |  seed 4
+2026-12-19 19:54:59,930  Images used: 20000  ->  train 11872 | test (familiar) 2000 | unseen combos 6128  (held out: [('green', 'circle'), ('yellow', 'triangle')])
+2026-12-19 19:55:30,675  Loaded images in 30.7s  (image tensor (3, 64, 64))
+2026-12-19 19:55:32,703  Model parameters: 446,145
+2026-12-19 19:58:21,375  Epoch  1/8  train_loss=1.5024  val_loss=0.2649  i2t R@1=1.000  t2i R@1=1.000  hard-negative accuracy=1.000  temp=0.0677  (162s)
+2026-12-19 19:59:25,656  Epoch  2/8  train_loss=0.2549  val_loss=0.2254  i2t R@1=1.000  t2i R@1=1.000  hard-negative accuracy=1.000  temp=0.0645  (226s)
+2026-12-19 20:00:31,671  Epoch  3/8  train_loss=0.2328  val_loss=0.2204  i2t R@1=1.000  t2i R@1=1.000  hard-negative accuracy=1.000  temp=0.0625  (292s)
+2026-12-19 20:01:39,723  Epoch  4/8  train_loss=0.2305  val_loss=0.2168  i2t R@1=1.000  t2i R@1=1.000  hard-negative accuracy=1.000  temp=0.0611  (361s)
+2026-12-19 20:02:48,734  Epoch  5/8  train_loss=0.2276  val_loss=0.2148  i2t R@1=1.000  t2i R@1=1.000  hard-negative accuracy=1.000  temp=0.0601  (430s)
+2026-12-19 20:03:59,859  Epoch  6/8  train_loss=0.2227  val_loss=0.2132  i2t R@1=1.000  t2i R@1=1.000  hard-negative accuracy=1.000  temp=0.0595  (501s)
+2026-12-19 20:05:11,384  Epoch  7/8  train_loss=0.2315  val_loss=0.2126  i2t R@1=1.000  t2i R@1=1.000  hard-negative accuracy=1.000  temp=0.0593  (572s)
+2026-12-19 20:06:24,376  Epoch  8/8  train_loss=0.2188  val_loss=0.2122  i2t R@1=1.000  t2i R@1=1.000  hard-negative accuracy=1.000  temp=0.0592  (645s)
+2026-12-19 20:06:29,493  ======================================================================
+2026-12-19 20:06:29,494  Training time : 645.2s on cpu
+2026-12-19 20:06:29,494  Final validation loss: 0.2122
+2026-12-19 20:06:29,494  Retrieval on familiar test images (gallery of 100, averaged over 20 galleries):
+2026-12-19 20:06:29,494    image->text  R@1 1.000   R@5 1.000
+2026-12-19 20:06:29,494    text->image  R@1 1.000   R@5 1.000
+2026-12-19 20:06:29,494  Saved model, split, plots and results to runs_ordered\seed_4/
+2026-12-19 20:06:29,494  ======================================================================

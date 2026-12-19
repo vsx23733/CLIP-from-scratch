@@ -28,7 +28,7 @@ class ImageEncoder(nn.Module):
         return self.proj(h)
 
 class TextEncoder(nn.Module):
-    """Token embed → mean-pool → linear projection."""
+    """Token and position embeddings → flatten → linear projection."""
 
     def __init__(self, vocab_size: int, max_len: int, embed_dim: int = 64,
                  hidden: int = 64):
@@ -36,15 +36,14 @@ class TextEncoder(nn.Module):
         self.tok = nn.Embedding(vocab_size, hidden, padding_idx=0)
         self.pos = nn.Embedding(max_len, hidden)
         self.norm = nn.LayerNorm(hidden)
-        self.proj = nn.Linear(hidden, embed_dim)
+        self.proj = nn.Linear(max_len * hidden, embed_dim)
 
     def forward(self, captions):
-        B, T = captions.shape
+        _, T = captions.shape
         pos = torch.arange(T, device=captions.device).unsqueeze(0)
-        h = self.tok(captions) + self.pos(pos)
-        mask = (captions != 0).float().unsqueeze(-1)
-        h = (h * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
-        h = self.norm(h)
+        h = self.norm(self.tok(captions) + self.pos(pos))
+        mask = (captions != 0).unsqueeze(-1)
+        h = (h * mask).flatten(1)
         return self.proj(h)
 
 class CLIP(nn.Module):

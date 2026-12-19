@@ -8,15 +8,20 @@ color_choice = ["red", "green", "blue", "yellow"]
 direction_choice = ["left", "right", "up", "down"]
 
 def generate_colored_image(distance=22.5, dim=64, 
-                           circle_radius = 10):
+                           circle_radius = 10, params: dict = None):
 
     img = Image.new("RGBA", (dim, dim), color=(0,0,0,0))
     draw_1 = ImageDraw.Draw(img)
     draw_2 = ImageDraw.Draw(img)
 
-    shape_random_pick = [shape_choice[np.random.randint(0, 3)], shape_choice[np.random.randint(0, 3)]]
-    color_random_pick = [color_choice[np.random.randint(0, 4)], color_choice[np.random.randint(0, 4)]]
-    random_direction = direction_choice[np.random.randint(0, 4)]
+    if params == None:
+        shape_random_pick = [shape_choice[np.random.randint(0, 3)], shape_choice[np.random.randint(0, 3)]]
+        color_random_pick = [color_choice[np.random.randint(0, 4)], color_choice[np.random.randint(0, 4)]]
+        random_direction = direction_choice[np.random.randint(0, 4)]
+    else : 
+        shape_random_pick = [params["fig1"][0], params["fig2"][0]]
+        color_random_pick = [params["fig1"][1], params["fig2"][1]]
+        random_direction = params["relationship"]
 
     if shape_random_pick[0] == "circle":     
         draw_1.circle(
@@ -180,6 +185,46 @@ def generate_dataset(n=100000, root="clip_dataset", seed=0):
        with open(os.path.join(root, "metadata.json"), "w") as f:
             json.dump(image_dataset, f)
 
+def alter_dataset(root="clip_dataset"):
+    with open(os.path.join(root, "metadata.json")) as f:
+        records = json.load(f)
+
+    opposite = {
+        "left": "right",
+        "right": "left",
+        "up": "down",
+        "down": "up",
+    }
+
+    for record in records.values():
+        color_1 = record["color_1"]
+        shape_1 = record["shape_1"]
+        color_2 = record["color_2"]
+        shape_2 = record["shape_2"]
+        relation = record["relationship"]
+
+        wrong_caption = (
+            f"a {color_2} {shape_2} {relation} of a {color_1} {shape_1}"
+        )
+
+
+        if wrong_caption == record["caption"]:
+            wrong_caption = (
+                f"a {color_1} {shape_1} {opposite[relation]} "
+                f"of a {color_2} {shape_2}"
+            )
+
+        record["wrong_caption"] = wrong_caption
+
+    output_path = os.path.join(root, "metadata_hard_negatives.json")
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(records, f, indent=2)
+
+    return output_path
+    
+
 
 if __name__ == "__main__":
-       generate_dataset()
+       #generate_dataset()
+       alter_dataset()

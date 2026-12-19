@@ -3,7 +3,8 @@ Train the mini-CLIP (models.py) on the shapes dataset produced by make_data.py.
 
 Expected layout (created by make_data.py):
     clip_dataset/images/image_0.png ...
-    clip_dataset/metadata.json      {filename: {caption, shape_1, shape_2, color_1, color_2, relationship}}
+    clip_dataset/metadata_hard_negatives.json
+        {filename: {caption, wrong_caption, shape_1, shape_2, color_1, color_2, relationship}}
 
 Usage:
     python train.py                       # default settings, seed 42
@@ -28,20 +29,7 @@ from PIL import Image
 
 from models import CLIP
 
-# ── vocabulary (must match make_data.py) ─────────────────────────────────────
-COLORS = ["red", "green", "blue", "yellow"]
-SHAPES = ["circle", "square", "triangle"]
-DIRECTIONS = ["left", "right", "up", "down"]
-
-PAD, UNK = "<pad>", "<unk>"
-VOCAB = [PAD, UNK, "a", "of"] + COLORS + SHAPES + DIRECTIONS
-WORD2ID = {w: i for i, w in enumerate(VOCAB)}
-VOCAB_SIZE = len(VOCAB)
-MAX_LEN = 8  # "a red circle left of a blue square" -> 8 tokens
-
-# (colour, shape) pairs the model never sees during training.
-# An image is held out if EITHER of its two shapes is one of these.
-HELD_OUT = {("yellow", "triangle"), ("green", "circle")}
+from constants import *
 
 
 def tokenize(caption: str) -> torch.Tensor:
@@ -64,12 +52,14 @@ def load_image(path: str) -> np.ndarray:
 
 
 def load_split(root, entries):
-    """entries: list of (filename, meta). Returns uint8 images (N,3,64,64), tokens (N,L), captions."""
+    """Load images and tokenized true/wrong caption pairs for the selected entries."""
     X = np.stack([load_image(os.path.join(root, "images", fn)) for fn, _ in entries])
     X = torch.from_numpy(X).permute(0, 3, 1, 2).contiguous()          # uint8, saves RAM
     C = torch.stack([tokenize(m["caption"]) for _, m in entries])
+    D = torch.stack([tokenize(m["wrong_caption"]) for _, m in entries])
     caps = [m["caption"] for _, m in entries]
-    return X, C, caps
+    wrong_caps = [m["wrong_caption"] for _, m in entries]
+    return X, C, D, caps, wrong_caps
 
 
 def to_float(x_uint8: torch.Tensor) -> torch.Tensor:
@@ -83,14 +73,59 @@ def info_nce_loss(logits: torch.Tensor) -> torch.Tensor:
     return 0.5 * (F.cross_entropy(logits, targets) + F.cross_entropy(logits.T, targets))
 
 
+def paired_caption_loss(
+    positive_logits: torch.Tensor, negative_logits: torch.Tensor
+) -> torch.Tensor:
+    """Classify each image's true caption above its paired hard-negative caption."""
+    pair_logits = torch.stack(
+        (positive_logits.diagonal(), negative_logits.diagonal()), dim=1
+    )
+    targets = torch.zeros(pair_logits.size(0), dtype=torch.long, device=pair_logits.device)
+    return F.cross_entropy(pair_logits, targets)
+
+
 @torch.no_grad()
-def embed(model, X, C, device, batch=512):
+def evaluate_loss(model, X, C, D, device, batch=128):
+    """Evaluate the training objective on a held-out split without gradients."""
+    if X.size(0) == 0:
+        raise ValueError("Cannot evaluate loss on an empty dataset.")
+
     model.eval()
-    img, txt = [], []
+    total_loss = 0.0
+    for i in range(0, X.size(0), batch):
+        xb = to_float(X[i:i + batch]).to(device)
+        cb = C[i:i + batch].to(device)
+        db = D[i:i + batch].to(device)
+        positive_logits, img_emb, _ = model(xb, cb)
+        wrong_txt_emb = model.encode_text(db)
+        scale = model.logit_scale.clamp(0, np.log(100.0)).exp()
+        negative_logits = scale * img_emb @ wrong_txt_emb.T
+        loss = info_nce_loss(positive_logits) + paired_caption_loss(
+            positive_logits, negative_logits
+        )
+        total_loss += loss.item() * xb.size(0)
+    return total_loss / X.size(0)
+
+
+@torch.no_grad()
+def embed(model, X, C, D, device, batch=512):
+    model.eval()
+    img, txt, wrong_txt = [], [], []
     for i in range(0, X.size(0), batch):
         img.append(model.encode_image(to_float(X[i:i + batch]).to(device)).cpu())
         txt.append(model.encode_text(C[i:i + batch].to(device)).cpu())
-    return torch.cat(img), torch.cat(txt)
+        wrong_txt.append(model.encode_text(D[i:i + batch].to(device)).cpu())
+    return torch.cat(img), torch.cat(txt), torch.cat(wrong_txt)
+
+
+def hard_negative_accuracy(img_emb, true_txt_emb, wrong_txt_emb):
+    """Fraction of image-caption pairs where the true caption scores higher."""
+    true_scores = (img_emb * true_txt_emb).sum(dim=1)
+    wrong_scores = (img_emb * wrong_txt_emb).sum(dim=1)
+    margins = true_scores - wrong_scores
+    ties = margins.abs() <= 1e-6
+    correct = (margins > 1e-6).float() + 0.5 * ties.float()
+    return float(correct.mean().item())
 
 
 def retrieval_recall(img_emb, txt_emb, captions, gallery=100, n_galleries=20, seed=0):
@@ -128,11 +163,14 @@ def plot_samples(X, captions, filename, n=16):
     plt.close(fig)
 
 
-def plot_curves(losses, r1s, filename):
+def plot_curves(losses, val_losses, r1s, filename):
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
-    axes[0].plot(range(1, len(losses) + 1), losses, linewidth=2)
-    axes[0].set_xlabel("Epoch"); axes[0].set_ylabel("InfoNCE loss")
-    axes[0].set_title("Contrastive training loss")
+    epochs = range(1, len(losses) + 1)
+    axes[0].plot(epochs, losses, linewidth=2, label="Training")
+    axes[0].plot(epochs, val_losses, linewidth=2, label="Validation")
+    axes[0].set_xlabel("Epoch"); axes[0].set_ylabel("Contrastive + hard-negative loss")
+    axes[0].set_title("Training and validation loss")
+    axes[0].legend()
     axes[1].plot(range(1, len(r1s) + 1), r1s, linewidth=2, color="#DD8452")
     axes[1].set_xlabel("Epoch"); axes[1].set_ylabel("Recall@1 (image→text)")
     axes[1].set_ylim(0, 1.05)
@@ -146,6 +184,8 @@ def plot_curves(losses, r1s, filename):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--data", default="clip_dataset")
+    p.add_argument("--metadata", default="metadata_hard_negatives.json",
+                   help="metadata file containing true and wrong captions")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--max-images", type=int, default=20000,
                    help="how many images of the dataset to use (keeps RAM/CPU time reasonable)")
@@ -179,11 +219,22 @@ def main():
     log.info(f"Device: {device}  |  seed {args.seed}")
 
     # ── Dataset ──────────────────────────────────────────────────────────────
-    meta_path = os.path.join(args.data, "metadata.json")
+    meta_path = os.path.join(args.data, args.metadata)
     if not os.path.exists(meta_path):
-        sys.exit(f"{meta_path} not found: run `python make_data.py` first.")
+        sys.exit(f"{meta_path} not found: generate it with `alter_dataset()` in make_data.py.")
     with open(meta_path) as f:
         metadata = json.load(f)
+
+    missing_wrong_captions = [
+        filename for filename, meta in metadata.items()
+        if not isinstance(meta.get("caption"), str)
+        or not isinstance(meta.get("wrong_caption"), str)
+    ]
+    if missing_wrong_captions:
+        sys.exit(
+            f"{meta_path} must contain string caption and wrong_caption fields "
+            f"(invalid entry: {missing_wrong_captions[0]})."
+        )
 
     entries = sorted(metadata.items(), key=lambda kv: int(kv[0].split("_")[1].split(".")[0]))
     entries = entries[:args.max_images]
@@ -202,8 +253,8 @@ def main():
                    "unseen": [e[0] for e in unseen], "held_out": sorted(HELD_OUT)}, f)
 
     t_load = time.time()
-    X_tr, C_tr, caps_tr = load_split(args.data, train)
-    X_te, C_te, caps_te = load_split(args.data, test)
+    X_tr, C_tr, D_tr, caps_tr, _ = load_split(args.data, train)
+    X_te, C_te, D_te, caps_te, _ = load_split(args.data, test)
     log.info(f"Loaded images in {time.time() - t_load:.1f}s  (image tensor {tuple(X_tr.shape[1:])})")
     plot_samples(X_tr, caps_tr, os.path.join(out_dir, "samples.png"))
 
@@ -216,33 +267,43 @@ def main():
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
 
     # ── Training ─────────────────────────────────────────────────────────────
-    losses, val_r1 = [], []
+    losses, val_losses, val_r1 = [], [], []
     t0 = time.time()
     for epoch in range(1, args.epochs + 1):
         model.train()
         perm = torch.randperm(X_tr.size(0))
-        epoch_loss, n_batches = 0.0, 0
+        epoch_loss = 0.0
         for i in range(0, X_tr.size(0), args.batch):
             idx = perm[i:i + args.batch]
             xb = to_float(X_tr[idx]).to(device)
             cb = C_tr[idx].to(device)
-            logits, _, _ = model(xb, cb)
-            loss = info_nce_loss(logits)
+            db = D_tr[idx].to(device)
+            logits, img_emb, _ = model(xb, cb)
+            wrong_txt_emb = model.encode_text(db)
+            scale = model.logit_scale.clamp(0, np.log(100.0)).exp()
+            wrong_logits = scale * img_emb @ wrong_txt_emb.T
+            loss = info_nce_loss(logits) + paired_caption_loss(logits, wrong_logits)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
-            epoch_loss += loss.item()
-            n_batches += 1
+            epoch_loss += loss.item() * idx.numel()
         sched.step()
 
-        img_emb, txt_emb = embed(model, X_te, C_te, device)
+        validation_loss = evaluate_loss(
+            model, X_te, C_te, D_te, device, batch=args.batch
+        )
+        img_emb, txt_emb, wrong_txt_emb = embed(model, X_te, C_te, D_te, device)
         rec = retrieval_recall(img_emb, txt_emb, caps_te, seed=args.seed)
-        losses.append(epoch_loss / n_batches)
+        hard_neg_acc = hard_negative_accuracy(img_emb, txt_emb, wrong_txt_emb)
+        losses.append(epoch_loss / X_tr.size(0))
+        val_losses.append(validation_loss)
         val_r1.append(rec["i2t_R@1"])
         temp = 1.0 / model.logit_scale.clamp(0, np.log(100.0)).exp().item()
-        log.info(f"Epoch {epoch:2d}/{args.epochs}  loss={losses[-1]:.4f}  "
+        log.info(f"Epoch {epoch:2d}/{args.epochs}  train_loss={losses[-1]:.4f}  "
+                 f"val_loss={val_losses[-1]:.4f}  "
                  f"i2t R@1={rec['i2t_R@1']:.3f}  t2i R@1={rec['t2i_R@1']:.3f}  "
+                 f"hard-negative accuracy={hard_neg_acc:.3f}  "
                  f"temp={temp:.4f}  ({time.time() - t0:.0f}s)")
     train_time = time.time() - t0
 
@@ -250,15 +311,26 @@ def main():
     torch.save({"model": model.state_dict(), "vocab": VOCAB, "max_len": MAX_LEN,
                 "embed_dim": args.embed_dim, "seed": args.seed},
                os.path.join(out_dir, "model.pt"))
-    plot_curves(losses, val_r1, os.path.join(out_dir, "training_curves.png"))
+    plot_curves(losses, val_losses, val_r1, os.path.join(out_dir, "training_curves.png"))
 
-    img_emb, txt_emb = embed(model, X_te, C_te, device)
+    img_emb, txt_emb, wrong_txt_emb = embed(model, X_te, C_te, D_te, device)
     rec = retrieval_recall(img_emb, txt_emb, caps_te, seed=args.seed)
+    rec["hard_negative_accuracy"] = hard_negative_accuracy(
+        img_emb, txt_emb, wrong_txt_emb
+    )
     with open(os.path.join(out_dir, "results.json"), "w") as f:
-        json.dump({"seed": args.seed, "train_time_s": train_time, "params": n_params, **rec}, f, indent=2)
+        json.dump({
+            "seed": args.seed,
+            "train_time_s": train_time,
+            "params": n_params,
+            "train_loss_curve": losses,
+            "validation_loss_curve": val_losses,
+            **rec,
+        }, f, indent=2)
 
     log.info("=" * 70)
     log.info(f"Training time : {train_time:.1f}s on {device}")
+    log.info(f"Final validation loss: {val_losses[-1]:.4f}")
     log.info("Retrieval on familiar test images (gallery of 100, averaged over 20 galleries):")
     log.info(f"  image->text  R@1 {rec['i2t_R@1']:.3f}   R@5 {rec['i2t_R@5']:.3f}")
     log.info(f"  text->image  R@1 {rec['t2i_R@1']:.3f}   R@5 {rec['t2i_R@5']:.3f}")
